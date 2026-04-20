@@ -1,0 +1,9 @@
+[package]
+name = "access_control_example"
+edition = "2024"
+
+[dependencies]
+
+[addresses]
+access_control_example = "0x0"
+openzeppelin_access = "0x0"
