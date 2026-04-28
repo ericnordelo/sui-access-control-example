@@ -28,10 +28,10 @@ use openzeppelin_access::access_control::{Self, AccessControl, Auth};
 // === Errors ===
 
 #[error(code = 0)]
-const EPaused: vector<u8> = b"Treasury operations are paused";
+const EPaused: vector<u8> = "Treasury operations are paused";
 
 #[error(code = 1)]
-const EInsufficientBalance: vector<u8> = b"Treasury balance is too low";
+const EInsufficientBalance: vector<u8> = "Treasury balance is too low";
 
 // === One-Time Witness ===
 

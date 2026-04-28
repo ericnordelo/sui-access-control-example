@@ -57,44 +57,44 @@ use sui::vec_set::{Self, VecSet};
 
 /// Caller does not hold the required role.
 #[error(code = 0)]
-const EUnauthorized: vector<u8> = b"Caller does not have the required role";
+const EUnauthorized: vector<u8> = "Caller does not have the required role";
 
 /// A write operation was attempted on the protected root role.
 #[error(code = 1)]
 const ECannotManageRootRole: vector<u8> =
-    b"Use begin_default_admin_transfer to change the root role holder";
+    "Use begin_default_admin_transfer to change the root role holder";
 
 /// `accept_default_admin_transfer` or `cancel_default_admin_transfer` called
 /// with no pending transfer.
 #[error(code = 2)]
-const ENoPendingAdminTransfer: vector<u8> = b"No pending default admin transfer";
+const ENoPendingAdminTransfer: vector<u8> = "No pending default admin transfer";
 
 /// `accept_default_admin_transfer` called by an address other than the pending
 /// new admin.
 #[error(code = 3)]
-const ENotPendingAdmin: vector<u8> = b"Caller is not the pending admin";
+const ENotPendingAdmin: vector<u8> = "Caller is not the pending admin";
 
 /// `accept_default_admin_transfer` called before the configured delay has
 /// elapsed.
 #[error(code = 4)]
-const EDelayNotElapsed: vector<u8> = b"Admin transfer delay has not elapsed";
+const EDelayNotElapsed: vector<u8> = "Admin transfer delay has not elapsed";
 
 /// `renounce_role` called with `account != ctx.sender()`.
 #[error(code = 5)]
-const ECannotRenounceForOtherAccount: vector<u8> = b"Can only renounce role for own account";
+const ECannotRenounceForOtherAccount: vector<u8> = "Can only renounce role for own account";
 
 /// `new` called with `default_admin_delay_ms` above `MAX_DEFAULT_ADMIN_DELAY_MS`.
 #[error(code = 6)]
-const EDelayTooLarge: vector<u8> = b"Admin delay exceeds the maximum allowed value";
+const EDelayTooLarge: vector<u8> = "Admin delay exceeds the maximum allowed value";
 
 /// `new` called with a value that is not a genuine One-Time Witness.
 #[error(code = 7)]
-const ENotOneTimeWitness: vector<u8> = b"Root role must be a One-Time Witness";
+const ENotOneTimeWitness: vector<u8> = "Root role must be a One-Time Witness";
 
 /// A role type from a module other than the root role's home module was used
 /// in a write path.
 #[error(code = 8)]
-const EForeignRole: vector<u8> = b"Role type must be defined in the same module as the root role";
+const EForeignRole: vector<u8> = "Role type must be defined in the same module as the root role";
 
 // === Constants ===
 
