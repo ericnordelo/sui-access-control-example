@@ -75,33 +75,41 @@ fun embedded_treasury_walkthrough() {
     // ops_admin alone. Root stays with deployer for the eventual handoff.
     scenario.next_tx(deployer);
     let mut treasury = scenario.take_shared<Treasury>();
-    embedded_treasury::borrow_access_mut(&mut treasury).grant_role<_, TreasuryAdminRole>(
-        ops_admin,
-        scenario.ctx(),
-    );
-    embedded_treasury::borrow_access_mut(&mut treasury).renounce_role<_, TreasuryAdminRole>(
-        scenario.ctx().sender(),
-        scenario.ctx(),
-    );
-    assert!(!embedded_treasury::borrow_access(&treasury).has_role<_, TreasuryAdminRole>(deployer));
-    assert!(embedded_treasury::borrow_access(&treasury).has_role<_, TreasuryAdminRole>(ops_admin));
+    treasury
+        .borrow_access_mut()
+        .grant_role<_, TreasuryAdminRole>(
+            ops_admin,
+            scenario.ctx(),
+        );
+    treasury
+        .borrow_access_mut()
+        .renounce_role<_, TreasuryAdminRole>(
+            scenario.ctx().sender(),
+            scenario.ctx(),
+        );
+    assert!(!treasury.borrow_access().has_role<_, TreasuryAdminRole>(deployer));
+    assert!(treasury.borrow_access().has_role<_, TreasuryAdminRole>(ops_admin));
     test_scenario::return_shared(treasury);
 
     // Operational admin grants the business roles and seeds the balance.
     scenario.next_tx(ops_admin);
     let mut treasury = scenario.take_shared<Treasury>();
-    embedded_treasury::borrow_access_mut(&mut treasury).grant_role<_, ETreasurerRole>(
-        treasurer,
-        scenario.ctx(),
-    );
-    embedded_treasury::borrow_access_mut(&mut treasury).grant_role<_, EPauserRole>(
-        guardian,
-        scenario.ctx(),
-    );
-    embedded_treasury::deposit(&mut treasury, 100);
-    assert!(embedded_treasury::borrow_access(&treasury).has_role<_, ETreasurerRole>(treasurer));
-    assert!(embedded_treasury::borrow_access(&treasury).has_role<_, EPauserRole>(guardian));
-    assert_eq!(embedded_treasury::balance(&treasury), 100);
+    treasury
+        .borrow_access_mut()
+        .grant_role<_, ETreasurerRole>(
+            treasurer,
+            scenario.ctx(),
+        );
+    treasury
+        .borrow_access_mut()
+        .grant_role<_, EPauserRole>(
+            guardian,
+            scenario.ctx(),
+        );
+    treasury.deposit(100);
+    assert!(treasury.borrow_access().has_role<_, ETreasurerRole>(treasurer));
+    assert!(treasury.borrow_access().has_role<_, EPauserRole>(guardian));
+    assert_eq!(treasury.balance(), 100);
     test_scenario::return_shared(treasury);
 
     // Treasurer mints `Auth<TreasurerRole>` and spends. `spend` takes the
@@ -109,33 +117,24 @@ fun embedded_treasury_walkthrough() {
     // home-module invariants make the auth unforgeable in context.
     scenario.next_tx(treasurer);
     let mut treasury = scenario.take_shared<Treasury>();
-    let treasurer_auth = embedded_treasury::borrow_access(&treasury).new_auth<
-        _,
-        ETreasurerRole,
-    >(scenario.ctx());
-    embedded_treasury::spend(&mut treasury, 40, &treasurer_auth);
-    assert_eq!(embedded_treasury::balance(&treasury), 60);
+    let treasurer_auth = treasury.borrow_access().new_auth<_, ETreasurerRole>(scenario.ctx());
+    treasury.spend(40, &treasurer_auth);
+    assert_eq!(treasury.balance(), 60);
     test_scenario::return_shared(treasury);
 
     // Guardian pauses, later unpauses. Same auth-witness pattern.
     scenario.next_tx(guardian);
     let mut treasury = scenario.take_shared<Treasury>();
-    let pauser_auth = embedded_treasury::borrow_access(&treasury).new_auth<
-        _,
-        EPauserRole,
-    >(scenario.ctx());
-    embedded_treasury::pause(&mut treasury, &pauser_auth);
-    assert!(embedded_treasury::is_paused(&treasury));
+    let pauser_auth = treasury.borrow_access().new_auth<_, EPauserRole>(scenario.ctx());
+    treasury.pause(&pauser_auth);
+    assert!(treasury.is_paused());
     test_scenario::return_shared(treasury);
 
     scenario.next_tx(guardian);
     let mut treasury = scenario.take_shared<Treasury>();
-    let pauser_auth = embedded_treasury::borrow_access(&treasury).new_auth<
-        _,
-        EPauserRole,
-    >(scenario.ctx());
-    embedded_treasury::unpause(&mut treasury, &pauser_auth);
-    assert!(!embedded_treasury::is_paused(&treasury));
+    let pauser_auth = treasury.borrow_access().new_auth<_, EPauserRole>(scenario.ctx());
+    treasury.unpause(&pauser_auth);
+    assert!(!treasury.is_paused());
     test_scenario::return_shared(treasury);
 
     // Governance handoff via the delayed root role transfer flow.
@@ -143,12 +142,14 @@ fun embedded_treasury_walkthrough() {
     let mut treasury = scenario.take_shared<Treasury>();
     let mut clk = clock::create_for_testing(scenario.ctx());
     clk.set_for_testing(0);
-    embedded_treasury::borrow_access_mut(&mut treasury).begin_default_admin_transfer(
-        governance,
-        &clk,
-        scenario.ctx(),
-    );
-    assert!(embedded_treasury::borrow_access(&treasury).has_pending_default_admin_transfer());
+    treasury
+        .borrow_access_mut()
+        .begin_default_admin_transfer(
+            governance,
+            &clk,
+            scenario.ctx(),
+        );
+    assert!(treasury.borrow_access().has_pending_default_admin_transfer());
     clock::destroy_for_testing(clk);
     test_scenario::return_shared(treasury);
 
@@ -158,22 +159,28 @@ fun embedded_treasury_walkthrough() {
     let mut treasury = scenario.take_shared<Treasury>();
     let mut clk = clock::create_for_testing(scenario.ctx());
     clk.set_for_testing(10);
-    embedded_treasury::borrow_access_mut(&mut treasury).accept_default_admin_transfer(
-        &clk,
-        scenario.ctx(),
-    );
-    embedded_treasury::borrow_access_mut(&mut treasury).grant_role<_, TreasuryAdminRole>(
-        governance,
-        scenario.ctx(),
-    );
-    embedded_treasury::borrow_access_mut(&mut treasury).revoke_role<_, TreasuryAdminRole>(
-        ops_admin,
-        scenario.ctx(),
-    );
-    assert!(embedded_treasury::borrow_access(&treasury).has_role<_, TreasuryAdminRole>(governance));
-    assert!(!embedded_treasury::borrow_access(&treasury).has_role<_, TreasuryAdminRole>(ops_admin));
-    assert!(embedded_treasury::borrow_access(&treasury).has_role<_, EMBEDDED_TREASURY>(governance));
-    assert!(!embedded_treasury::borrow_access(&treasury).has_role<_, EMBEDDED_TREASURY>(deployer));
+    treasury
+        .borrow_access_mut()
+        .accept_default_admin_transfer(
+            &clk,
+            scenario.ctx(),
+        );
+    treasury
+        .borrow_access_mut()
+        .grant_role<_, TreasuryAdminRole>(
+            governance,
+            scenario.ctx(),
+        );
+    treasury
+        .borrow_access_mut()
+        .revoke_role<_, TreasuryAdminRole>(
+            ops_admin,
+            scenario.ctx(),
+        );
+    assert!(treasury.borrow_access().has_role<_, TreasuryAdminRole>(governance));
+    assert!(!treasury.borrow_access().has_role<_, TreasuryAdminRole>(ops_admin));
+    assert!(treasury.borrow_access().has_role<_, EMBEDDED_TREASURY>(governance));
+    assert!(!treasury.borrow_access().has_role<_, EMBEDDED_TREASURY>(deployer));
     clock::destroy_for_testing(clk);
     test_scenario::return_shared(treasury);
 
@@ -196,39 +203,49 @@ fun embedded_treasury_revoke_and_renounce_flow() {
     // from init.
     scenario.next_tx(deployer);
     let mut treasury = scenario.take_shared<Treasury>();
-    embedded_treasury::borrow_access_mut(&mut treasury).grant_role<_, ETreasurerRole>(
-        treasurer_a,
-        scenario.ctx(),
-    );
-    embedded_treasury::borrow_access_mut(&mut treasury).grant_role<_, ETreasurerRole>(
-        treasurer_b,
-        scenario.ctx(),
-    );
-    embedded_treasury::borrow_access_mut(&mut treasury).grant_role<_, EPauserRole>(
-        guardian,
-        scenario.ctx(),
-    );
+    treasury
+        .borrow_access_mut()
+        .grant_role<_, ETreasurerRole>(
+            treasurer_a,
+            scenario.ctx(),
+        );
+    treasury
+        .borrow_access_mut()
+        .grant_role<_, ETreasurerRole>(
+            treasurer_b,
+            scenario.ctx(),
+        );
+    treasury
+        .borrow_access_mut()
+        .grant_role<_, EPauserRole>(
+            guardian,
+            scenario.ctx(),
+        );
     test_scenario::return_shared(treasury);
 
     // Admin revokes treasurer_a (e.g. compromised key rotation).
     scenario.next_tx(deployer);
     let mut treasury = scenario.take_shared<Treasury>();
-    embedded_treasury::borrow_access_mut(&mut treasury).revoke_role<_, ETreasurerRole>(
-        treasurer_a,
-        scenario.ctx(),
-    );
-    assert!(!embedded_treasury::borrow_access(&treasury).has_role<_, ETreasurerRole>(treasurer_a));
-    assert!(embedded_treasury::borrow_access(&treasury).has_role<_, ETreasurerRole>(treasurer_b));
+    treasury
+        .borrow_access_mut()
+        .revoke_role<_, ETreasurerRole>(
+            treasurer_a,
+            scenario.ctx(),
+        );
+    assert!(!treasury.borrow_access().has_role<_, ETreasurerRole>(treasurer_a));
+    assert!(treasury.borrow_access().has_role<_, ETreasurerRole>(treasurer_b));
     test_scenario::return_shared(treasury);
 
     // Guardian voluntarily steps down — no admin involvement needed.
     scenario.next_tx(guardian);
     let mut treasury = scenario.take_shared<Treasury>();
-    embedded_treasury::borrow_access_mut(&mut treasury).renounce_role<_, EPauserRole>(
-        scenario.ctx().sender(),
-        scenario.ctx(),
-    );
-    assert!(!embedded_treasury::borrow_access(&treasury).has_role<_, EPauserRole>(guardian));
+    treasury
+        .borrow_access_mut()
+        .renounce_role<_, EPauserRole>(
+            scenario.ctx().sender(),
+            scenario.ctx(),
+        );
+    assert!(!treasury.borrow_access().has_role<_, EPauserRole>(guardian));
     test_scenario::return_shared(treasury);
 
     scenario.end();
@@ -250,18 +267,20 @@ fun embedded_treasury_cancels_pending_admin_transfer() {
     let mut treasury = scenario.take_shared<Treasury>();
     let mut clk = clock::create_for_testing(scenario.ctx());
     clk.set_for_testing(0);
-    embedded_treasury::borrow_access_mut(&mut treasury).begin_default_admin_transfer(
-        candidate,
-        &clk,
-        scenario.ctx(),
-    );
-    assert!(embedded_treasury::borrow_access(&treasury).has_pending_default_admin_transfer());
+    treasury
+        .borrow_access_mut()
+        .begin_default_admin_transfer(
+            candidate,
+            &clk,
+            scenario.ctx(),
+        );
+    assert!(treasury.borrow_access().has_pending_default_admin_transfer());
 
     embedded_treasury::borrow_access_mut(
         &mut treasury,
     ).cancel_default_admin_transfer(scenario.ctx());
-    assert!(!embedded_treasury::borrow_access(&treasury).has_pending_default_admin_transfer());
-    assert!(embedded_treasury::borrow_access(&treasury).has_role<_, EMBEDDED_TREASURY>(deployer));
+    assert!(!treasury.borrow_access().has_pending_default_admin_transfer());
+    assert!(treasury.borrow_access().has_role<_, EMBEDDED_TREASURY>(deployer));
     clock::destroy_for_testing(clk);
     test_scenario::return_shared(treasury);
 
@@ -300,8 +319,8 @@ fun standalone_registry_walkthrough() {
     let mut counter = scenario.take_shared<GuardedCounter>();
     let registry = scenario.take_shared<AccessControl<SHARED_REGISTRY_COUNTER>>();
     let auth = registry.new_auth<_, IncrementerRole>(scenario.ctx());
-    shared_registry_counter::increment(&mut counter, 7, &auth);
-    assert_eq!(shared_registry_counter::value(&counter), 7);
+    counter.increment(7, &auth);
+    assert_eq!(counter.value(), 7);
     test_scenario::return_shared(counter);
     test_scenario::return_shared(registry);
 
