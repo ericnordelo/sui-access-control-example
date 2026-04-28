@@ -1,210 +1,171 @@
-/// Integration example: embed `AccessControl` inside the protocol's main shared
-/// object.
+/// Integration example: embed `AccessControl` inside the protocol's main
+/// shared object.
 ///
-/// This is the most opinionated example in the package because it is the path
-/// most integrators should start from:
-/// - all business state and authorization state travel together,
-/// - callers cannot accidentally pass the wrong access-control registry, and
-/// - privileged flows only need one shared object in the PTB.
+/// The OTW-driven singleton pattern. `init` consumes `EMBEDDED_TREASURY` (the
+/// module's One-Time Witness) at publish time and produces the unique
+/// `Treasury` for this publish. The library's two structural invariants then
+/// give us:
 ///
-/// The intended integrator flow is:
-/// 1. Create the protocol object and the embedded `AccessControl` registry in the
-///    same initializer.
-/// 2. While the deployer still holds `DEFAULT_ADMIN_ROLE`, define the role-admin
-///    relationships for day-to-day roles.
-/// 3. Grant one or more operational admin roles for daily work.
-/// 4. Keep `DEFAULT_ADMIN_ROLE` for recovery / governance only, and move it with
-///    the delayed transfer flow when governance is ready to take custody.
+/// 1. Exactly one `Treasury` per package publish (via OTW).
+/// 2. Only roles defined here (`TreasuryAdminRole`, `TreasurerRole`,
+///    `PauserRole`) can be registered in the embedded `AccessControl`
+///    (via the same-module check on every write path).
 ///
-/// Caveats for integrators:
-/// - Do not use `DEFAULT_ADMIN_ROLE` as the account that runs day-to-day actions.
-///   It is intentionally harder to move and should stay reserved for break-glass
-///   or governance operations.
-/// - Do not call `grant_role` / `revoke_role` with `DEFAULT_ADMIN_ROLE`; always
-///   expose wrapper functions around the library's delayed transfer flow instead.
-/// - Set the role-admin hierarchy during initialization. If you defer that work
-///   until after governance handoff, later migrations become more awkward because
-///   the new default admin must bootstrap the whole operator tree from scratch.
+/// Action functions (`spend`, `pause`, `unpause`) consume `&Auth<R>` directly.
+/// No body checks, no ID pinning — the library's invariants make every
+/// `Auth<R>` produced for this module unambiguously valid for this treasury.
+///
+/// Role management, auth issuance, and governance are not wrapped on this
+/// type. PTBs reach the embedded registry via `borrow_access` /
+/// `borrow_access_mut` and call `access_control::*` directly. References
+/// from these getters propagate through PTB Move calls, so every library
+/// function defined on `&AccessControl` or `&mut AccessControl` is directly
+/// usable.
 module access_control_example::embedded_treasury;
 
-use openzeppelin_access::access_control;
-use sui::clock::Clock;
+use openzeppelin_access::access_control::{Self, AccessControl, Auth};
+
+// === Errors ===
 
 #[error(code = 0)]
-const EPaused: vector<u8> = "Treasury operations are paused";
+const EPaused: vector<u8> = b"Treasury operations are paused";
 
 #[error(code = 1)]
-const EInsufficientBalance: vector<u8> = "Treasury balance is too low";
+const EInsufficientBalance: vector<u8> = b"Treasury balance is too low";
 
-/// Daily operator role. Holders can execute treasury spending actions.
-const TREASURER_ROLE: vector<u8> = b"TREASURER_ROLE";
+// === One-Time Witness ===
 
-/// Emergency operator role. Holders can pause and unpause sensitive flows.
-const PAUSER_ROLE: vector<u8> = b"PAUSER_ROLE";
+/// The module's OTW. Serves as the root role of the embedded `AccessControl`
+/// — its uniqueness is what pins both the registry and the entire `Treasury`
+/// to a per-publish singleton.
+public struct EMBEDDED_TREASURY has drop {}
 
-/// Operational admin role for the treasury module. This is the role that should
-/// usually manage `TREASURER_ROLE` and `PAUSER_ROLE` after deployment.
-const TREASURY_ADMIN_ROLE: vector<u8> = b"TREASURY_ADMIN_ROLE";
+// === Role Types ===
+//
+// All defined in this module so the library's home-module check accepts them.
+// Foreign role types (defined elsewhere) are rejected at every write path.
 
-/// Example protocol object that embeds the access-control registry.
-///
-/// The embedding pattern is valuable because the protocol can pass `&mut
-/// treasury.access` directly into the library and does not need to trust a
-/// separate shared object supplied by the caller.
+public struct TreasuryAdminRole {}
+public struct TreasurerRole {}
+public struct PauserRole {}
+
+// === Constants ===
+
+/// Production delay for root role transfer: 24 hours.
+const DEFAULT_ADMIN_DELAY_MS: u64 = 24 * 60 * 60 * 1_000;
+
+// === Protocol object ===
+
+/// The singleton treasury for this publish. The `access` field is private;
+/// callers reach it through `borrow_access` / `borrow_access_mut` and call
+/// the library directly.
 public struct Treasury has key, store {
     id: UID,
-    access: access_control::AccessControl,
+    access: AccessControl<EMBEDDED_TREASURY>,
     balance: u64,
     paused: bool,
 }
 
-/// Deploy the example treasury and share it.
+// === Init ===
+
+/// Publish-time constructor invoked by the VM exactly once per publish.
 ///
-/// Integrator flow:
-/// - `access_control::new` gives the deployer `DEFAULT_ADMIN_ROLE`.
-/// - before the object is shared, define the operational hierarchy;
-/// - grant the deployer `TREASURY_ADMIN_ROLE` so daily role management can move
-///   away from `DEFAULT_ADMIN_ROLE` immediately.
-public fun deploy(default_admin_delay_ms: u64, ctx: &mut TxContext): ID {
+/// The publishing transaction's sender automatically becomes the root role
+/// holder (set inside `access_control::new`). We immediately also grant them
+/// `TreasuryAdminRole` so day-to-day ops don't require root, and wire the
+/// hierarchy: `TreasurerRole` and `PauserRole` admin = `TreasuryAdminRole`.
+fun init(otw: EMBEDDED_TREASURY, ctx: &mut TxContext) {
+    let access = access_control::new(otw, DEFAULT_ADMIN_DELAY_MS, ctx);
+    finish_deploy(access, ctx);
+}
+
+/// Internal helper shared between production `init` and the test entrypoint.
+/// Takes a fully-constructed `AccessControl` and assembles + shares the
+/// singleton `Treasury`.
+fun finish_deploy(access: AccessControl<EMBEDDED_TREASURY>, ctx: &mut TxContext) {
     let mut treasury = Treasury {
         id: object::new(ctx),
-        access: access_control::new(default_admin_delay_ms, ctx),
+        access,
         balance: 0,
         paused: false,
     };
 
-    // The deployer still holds DEFAULT_ADMIN_ROLE here, so this is the cleanest
-    // place to define how future grants and revocations should work.
-    access_control::grant_role(&mut treasury.access, TREASURY_ADMIN_ROLE, ctx.sender(), ctx);
-    access_control::set_role_admin(
-        &mut treasury.access,
-        TREASURER_ROLE,
-        TREASURY_ADMIN_ROLE,
-        ctx,
-    );
-    access_control::set_role_admin(
-        &mut treasury.access,
-        PAUSER_ROLE,
-        TREASURY_ADMIN_ROLE,
-        ctx,
-    );
+    // Method-style; `_` for `RootRole` inferred from `treasury.access`'s type.
+    treasury.access.grant_role<_, TreasuryAdminRole>(ctx.sender(), ctx);
+    treasury.access.set_role_admin<_, TreasurerRole, TreasuryAdminRole>(ctx);
+    treasury.access.set_role_admin<_, PauserRole, TreasuryAdminRole>(ctx);
 
-    let treasury_id = object::id(&treasury);
     transfer::share_object(treasury);
-    treasury_id
 }
 
-/// Grant the operational admin role.
+// === Access getters ===
+
+/// Read-only borrow of the embedded `AccessControl`. Use this to call
+/// library queries (`has_role`, `get_role_admin`, `protected_root`, etc.) or
+/// to mint `Auth<R>` via `access_control::new_auth<_, R>`.
+public fun borrow_access(treasury: &Treasury): &AccessControl<EMBEDDED_TREASURY> {
+    &treasury.access
+}
+
+/// Mutable borrow of the embedded `AccessControl`. Use this to call any
+/// library write path (`grant_role`, `revoke_role`, `set_role_admin`,
+/// `renounce_role`, `begin_default_admin_transfer`, etc.).
 ///
-/// This wrapper is meant to stay reserved for governance / default-admin
-/// operators because `TREASURY_ADMIN_ROLE` itself is still administered by
-/// `DEFAULT_ADMIN_ROLE`.
-public fun grant_treasury_admin(
-    treasury: &mut Treasury,
-    account: address,
-    ctx: &mut TxContext,
-) {
-    access_control::grant_role(&mut treasury.access, TREASURY_ADMIN_ROLE, account, ctx);
+/// Exposing `&mut` is safe: the library's admin-role and home-module checks
+/// gate every write; this getter just gives PTBs a way to reach the registry
+/// when it lives behind a private field.
+public fun borrow_access_mut(treasury: &mut Treasury): &mut AccessControl<EMBEDDED_TREASURY> {
+    &mut treasury.access
 }
 
-/// Grant the role that can execute business actions.
-///
-/// Integrators normally expose wrappers like this instead of giving callers raw
-/// access to `grant_role`, so the public API stays aligned with protocol intent.
-public fun grant_treasurer(
-    treasury: &mut Treasury,
-    account: address,
-    ctx: &mut TxContext,
-) {
-    access_control::grant_role(&mut treasury.access, TREASURER_ROLE, account, ctx);
-}
+// === Business Actions ===
+//
+// Each action takes `&Auth<R>` directly. The library's invariants guarantee
+// the auth was minted by THIS treasury's registry against an account that
+// genuinely holds `R`, so no body check on the auth is needed.
 
-/// Grant the pause guardian role.
-public fun grant_pauser(
-    treasury: &mut Treasury,
-    account: address,
-    ctx: &mut TxContext,
-) {
-    access_control::grant_role(&mut treasury.access, PAUSER_ROLE, account, ctx);
-}
-
-/// Public business action with no role requirement.
-///
-/// The example uses a plain integer balance so the flow stays focused on the
-/// authorization story instead of coin plumbing.
 public fun deposit(treasury: &mut Treasury, amount: u64) {
     treasury.balance = treasury.balance + amount;
 }
 
-/// Role-gated business action.
+/// Spend from the treasury. Requires `Auth<TreasurerRole>`.
 ///
-/// Integrator pattern:
-/// - check protocol-specific guards first (`paused`, inventory, etc.),
-/// - then assert the role on the embedded registry,
-/// - then execute the state change.
-public fun spend(treasury: &mut Treasury, amount: u64, ctx: &mut TxContext) {
+/// PTB pattern:
+/// ```
+/// let auth = access_control::new_auth<_, TreasurerRole>(
+///     embedded_treasury::borrow_access(&treasury), ctx,
+/// );
+/// embedded_treasury::spend(&mut treasury, 40, &auth);
+/// ```
+public fun spend(treasury: &mut Treasury, amount: u64, _: &Auth<TreasurerRole>) {
     assert!(!treasury.paused, EPaused);
     assert!(treasury.balance >= amount, EInsufficientBalance);
-    access_control::assert_role(&treasury.access, TREASURER_ROLE, ctx.sender());
     treasury.balance = treasury.balance - amount;
 }
 
-/// Emergency stop. Expose this on the protocol object rather than on the raw
-/// registry so integrators keep the pause semantics next to the paused state.
-public fun pause(treasury: &mut Treasury, ctx: &mut TxContext) {
-    access_control::assert_role(&treasury.access, PAUSER_ROLE, ctx.sender());
+/// Pause the treasury. Requires `Auth<PauserRole>`.
+public fun pause(treasury: &mut Treasury, _: &Auth<PauserRole>) {
     treasury.paused = true;
 }
 
-/// Resume operations after an emergency pause.
-public fun unpause(treasury: &mut Treasury, ctx: &mut TxContext) {
-    access_control::assert_role(&treasury.access, PAUSER_ROLE, ctx.sender());
+/// Resume the treasury. Requires `Auth<PauserRole>`.
+public fun unpause(treasury: &mut Treasury, _: &Auth<PauserRole>) {
     treasury.paused = false;
 }
 
-/// Governance wrapper for the delayed default-admin handoff.
-///
-/// Integrators should expose this flow intentionally. Hiding it behind raw
-/// library access makes it too easy for downstream callers to miss the
-/// timelock semantics.
-public fun begin_default_admin_transfer(
-    treasury: &mut Treasury,
-    new_admin: address,
-    clock: &Clock,
-    ctx: &mut TxContext,
-) {
-    access_control::begin_default_admin_transfer(&mut treasury.access, new_admin, clock, ctx);
-}
-
-/// Accept the delayed default-admin handoff.
-///
-/// A common operational pattern is: governance accepts the handoff, grants or
-/// confirms operational admin roles, and only then stops using
-/// `DEFAULT_ADMIN_ROLE` for day-to-day actions.
-public fun accept_default_admin_transfer(
-    treasury: &mut Treasury,
-    clock: &Clock,
-    ctx: &mut TxContext,
-) {
-    access_control::accept_default_admin_transfer(&mut treasury.access, clock, ctx);
-}
+// === Getters ===
 
 public fun balance(treasury: &Treasury): u64 { treasury.balance }
 
 public fun is_paused(treasury: &Treasury): bool { treasury.paused }
 
-public fun has_pending_default_admin_transfer(treasury: &Treasury): bool {
-    access_control::has_pending_default_admin_transfer(&treasury.access)
-}
+// === Test Entrypoint ===
 
-public fun has_treasury_admin_role(treasury: &Treasury, account: address): bool {
-    access_control::has_role(&treasury.access, TREASURY_ADMIN_ROLE, account)
-}
-
-public fun has_treasurer_role(treasury: &Treasury, account: address): bool {
-    access_control::has_role(&treasury.access, TREASURER_ROLE, account)
-}
-
-public fun has_pauser_role(treasury: &Treasury, account: address): bool {
-    access_control::has_role(&treasury.access, PAUSER_ROLE, account)
+/// Test-only deploy that mirrors the production `init`. Manually-constructed
+/// OTW values pass `is_one_time_witness` in tests, so this just calls
+/// `access_control::new` directly with a fresh `EMBEDDED_TREASURY {}`.
+#[test_only]
+public fun init_for_testing(delay_ms: u64, ctx: &mut TxContext) {
+    let access = access_control::new(EMBEDDED_TREASURY {}, delay_ms, ctx);
+    finish_deploy(access, ctx);
 }

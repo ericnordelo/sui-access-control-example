@@ -1,108 +1,115 @@
-/// Integration example: keep `AccessControl` as a standalone shared object and
-/// bind protocol state to it by ID.
+/// Integration example: keep `AccessControl` as a separate shared object next
+/// to the protected resource.
 ///
-/// This pattern is useful when several protocol objects should share one
-/// registry, or when governance wants to rotate a single auth object that
-/// protects multiple modules. The tradeoff is that every privileged entrypoint
-/// must be careful to validate that the caller supplied the expected registry.
+/// The OTW-driven singleton pattern applied to a two-object layout (registry
+/// + counter). `init` consumes `SHARED_REGISTRY_COUNTER` (the module's OTW)
+/// and produces both shared singletons in one go:
 ///
-/// The key integrator caveat is the `access_control_id` field below. Without
-/// that binding, a caller could try to pass a different `AccessControl` object
-/// that grants them the role they need.
+/// 1. The registry is uniquely typed `AccessControl<SHARED_REGISTRY_COUNTER>`
+///    and cannot be duplicated (Invariant 1).
+/// 2. The `GuardedCounter` is also created in `init` exactly once.
+/// 3. `IncrementerRole` is defined here, so the library's same-module check
+///    means it can only ever be registered in THE registry (Invariant 2).
+///
+/// PTBs interact with the library directly — there are no integration-level
+/// management wrappers. The clean signatures (`access_control::grant_role<.., R>(&mut registry, ..)`,
+/// `access_control::new_auth<.., R>(&registry, ..)`) are what the library
+/// provides natively when both shared objects are reachable from the
+/// transaction.
+///
+/// `increment` consumes `&Auth<IncrementerRole>` with no body check — the
+/// library's invariants guarantee any such auth was minted by THE registry
+/// against an account that genuinely holds the role, and `GuardedCounter` is
+/// itself unique per publish, so there is no ambiguity about which counter
+/// the auth applies to.
 module access_control_example::shared_registry_counter;
 
-use openzeppelin_access::access_control;
+use openzeppelin_access::access_control::{Self, AccessControl, Auth};
 
-#[error(code = 0)]
-const EWrongAccessControl: vector<u8> = "Counter was paired with a different AccessControl";
+// === One-Time Witness ===
 
-const COUNTER_ADMIN_ROLE: vector<u8> = b"COUNTER_ADMIN_ROLE";
-const INCREMENTER_ROLE: vector<u8> = b"INCREMENTER_ROLE";
+/// The module's OTW. Serves as the root role of the standalone registry,
+/// pinning it to a per-publish singleton.
+public struct SHARED_REGISTRY_COUNTER has drop {}
 
-/// Example protocol object protected by an external shared registry.
+// === Role Types ===
+
+public struct CounterAdminRole {}
+public struct IncrementerRole {}
+
+// === Constants ===
+
+const DEFAULT_ADMIN_DELAY_MS: u64 = 24 * 60 * 60 * 1_000;
+
+// === Protocol object ===
+
 public struct GuardedCounter has key, store {
     id: UID,
-    access_control_id: ID,
     value: u64,
 }
 
-/// Deploy both the standalone registry and the protocol object.
+// === Init ===
+
+/// Publish-time constructor invoked by the VM exactly once per publish.
 ///
-/// Integrator flow:
-/// - configure role hierarchy while the deployer still holds
-///   `DEFAULT_ADMIN_ROLE`;
-/// - capture the registry ID in the protocol object before sharing it;
-/// - share both objects so later transactions can pass them independently.
-public fun deploy(default_admin_delay_ms: u64, ctx: &mut TxContext): (ID, ID) {
-    let mut registry = access_control::new(default_admin_delay_ms, ctx);
+/// The publishing tx's sender becomes the root role holder (set inside
+/// `access_control::new`). We immediately also grant them `CounterAdminRole`
+/// and wire `IncrementerRole`'s admin to `CounterAdminRole`.
+fun init(otw: SHARED_REGISTRY_COUNTER, ctx: &mut TxContext) {
+    let registry = access_control::new(otw, DEFAULT_ADMIN_DELAY_MS, ctx);
+    finish_deploy(registry, ctx);
+}
 
-    access_control::grant_role(&mut registry, COUNTER_ADMIN_ROLE, ctx.sender(), ctx);
-    access_control::set_role_admin(
-        &mut registry,
-        INCREMENTER_ROLE,
-        COUNTER_ADMIN_ROLE,
-        ctx,
-    );
+/// Internal helper shared between production `init` and the test entrypoint.
+/// The lint suppression is safe: the `registry` argument is always freshly
+/// produced by `access_control::new` in the same transaction (no caller
+/// outside this module can construct one).
+#[allow(lint(share_owned))]
+fun finish_deploy(mut registry: AccessControl<SHARED_REGISTRY_COUNTER>, ctx: &mut TxContext) {
+    registry.grant_role<_, CounterAdminRole>(ctx.sender(), ctx);
+    registry.set_role_admin<_, IncrementerRole, CounterAdminRole>(ctx);
 
-    let registry_id = object::id(&registry);
     let counter = GuardedCounter {
         id: object::new(ctx),
-        access_control_id: registry_id,
         value: 0,
     };
-    let counter_id = object::id(&counter);
 
     transfer::public_share_object(registry);
     transfer::share_object(counter);
-    (registry_id, counter_id)
 }
 
-/// Grant the day-to-day admin role for the counter.
-public fun grant_counter_admin(
-    registry: &mut access_control::AccessControl,
-    account: address,
-    ctx: &mut TxContext,
-) {
-    access_control::grant_role(registry, COUNTER_ADMIN_ROLE, account, ctx);
-}
+// === Business Action ===
 
-/// Grant the operator role for increment actions.
-public fun grant_incrementer(
-    registry: &mut access_control::AccessControl,
-    account: address,
-    ctx: &mut TxContext,
-) {
-    access_control::grant_role(registry, INCREMENTER_ROLE, account, ctx);
-}
-
-/// Role-gated business action using a standalone registry.
+/// Increment the counter. Requires `Auth<IncrementerRole>`.
 ///
-/// The ID check is the important part of this example. When the registry is not
-/// embedded, integrators must reject a foreign registry before reading roles
-/// from it.
-public fun increment(
-    counter: &mut GuardedCounter,
-    registry: &access_control::AccessControl,
-    amount: u64,
-    ctx: &mut TxContext,
-) {
-    assert!(counter.access_control_id == object::id(registry), EWrongAccessControl);
-    access_control::assert_role(registry, INCREMENTER_ROLE, ctx.sender());
+/// No body check. `Auth<IncrementerRole>` can only have been minted by the
+/// unique `AccessControl<SHARED_REGISTRY_COUNTER>` registry (Invariant 1) for
+/// an account that genuinely held `IncrementerRole` (`new_auth` checks via
+/// `assert_role`). Combined with `GuardedCounter` itself being a singleton,
+/// the typed witness in the signature is sufficient authorization.
+///
+/// PTB pattern:
+/// ```
+/// let auth = access_control::new_auth<SHARED_REGISTRY_COUNTER, IncrementerRole>(
+///     &registry, ctx,
+/// );
+/// shared_registry_counter::increment(&mut counter, 7, &auth);
+/// ```
+public fun increment(counter: &mut GuardedCounter, amount: u64, _: &Auth<IncrementerRole>) {
     counter.value = counter.value + amount;
 }
 
+// === Getters ===
+
 public fun value(counter: &GuardedCounter): u64 { counter.value }
 
-public fun has_counter_admin_role(
-    registry: &access_control::AccessControl,
-    account: address,
-): bool {
-    access_control::has_role(registry, COUNTER_ADMIN_ROLE, account)
-}
+// === Test Entrypoint ===
 
-public fun has_incrementer_role(
-    registry: &access_control::AccessControl,
-    account: address,
-): bool {
-    access_control::has_role(registry, INCREMENTER_ROLE, account)
+/// Test-only deploy mirroring `init`. Manually-constructed OTW values pass
+/// `is_one_time_witness` in tests, so this just calls `access_control::new`
+/// directly with a fresh `SHARED_REGISTRY_COUNTER {}`.
+#[test_only]
+public fun init_for_testing(delay_ms: u64, ctx: &mut TxContext) {
+    let registry = access_control::new(SHARED_REGISTRY_COUNTER {}, delay_ms, ctx);
+    finish_deploy(registry, ctx);
 }
